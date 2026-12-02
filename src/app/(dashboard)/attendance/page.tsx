@@ -1,37 +1,101 @@
 
 import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
 import { UserRole } from "@prisma/client";
-import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+
+import {
+  AuthorizationError,
+  requireSectionAccess,
+} from "@/lib/permissions";
 
 import { PageHeader } from "@/components/ui/page-header";
 import { CreateGatheringForm } from "@/components/attendance/create-gathering-form";
 import { AttendanceTable } from "@/components/attendance/attendance-table";
-import AttendanceContextSelector from "./AttendanceContextSelector";
+
+
+function AttendanceMessage({ message }: { message?: string }) {
+  if (!message) return null;
+
+  const messages: Record<string, { text: string; success: boolean }> = {
+    "attendance-saved": {
+      text: "Attendance was saved successfully.",
+      success: true,
+    },
+    "attendance-no-workers-marked": {
+      text: "Please select an attendance status for at least one worker.",
+      success: false,
+    },
+    "attendance-invalid-status": {
+      text: "One or more attendance statuses are invalid.",
+      success: false,
+    },
+    "attendance-invalid-workers": {
+      text: "Some selected workers are inactive or outside your department access.",
+      success: false,
+    },
+    "connection-error": {
+      text: "Something went wrong while saving. Please check the server logs and try again.",
+      success: false,
+    },
+    "gathering-inactive": {
+      text: "This gathering is inactive.",
+      success: false,
+    },
+    "gathering-not-found": {
+      text: "The selected gathering could not be found.",
+      success: false,
+    },
+    unauthorized: {
+      text: "You are not authorized to perform this action.",
+      success: false,
+    },
+  };
+
+  const result = messages[message];
+
+  if (!result) return null;
+
+  return (
+    <div
+      role="alert"
+      className={`rounded-xl border p-4 text-sm font-medium ${
+        result.success
+          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+          : "border-destructive/30 bg-destructive/10 text-destructive"
+      }`}
+    >
+      {result.text}
+    </div>
+  );
+}
 
 export default async function AttendancePage({
   searchParams,
 }: {
   searchParams: Promise<{
     serviceId?: string;
-    departmentId?: string;
     message?: string;
   }>;
 }) {
-  const params = await searchParams;
-  const session = await getServerSession(authOptions);
+  let currentUser;
 
-  if (!session) {
-    redirect("/login");
+  try {
+    currentUser = await requireSectionAccess("attendance");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
+
+    throw error;
   }
 
-  const isAdmin = session.user.role === UserRole.ADMIN;
-  const leaderDepartmentIds = session.user.departmentIds || [];
+  const params = await searchParams;
 
-  // Only active, non-archived gatherings are available
-  // for marking attendance.
+  const isAdmin = currentUser.role === UserRole.ADMIN;
+  const leaderDepartmentIds = currentUser.departmentIds;
+
+  // Only active, non-archived gatherings are available for marking.
   const services = await prisma.service.findMany({
     where: {
       isActive: true,
@@ -47,107 +111,60 @@ export default async function AttendancePage({
     },
   });
 
-
-  const departments = await prisma.department.findMany({
-    where: isAdmin
-      ? { isActive: true }
-      : {
-        id: { in: leaderDepartmentIds },
-        isActive: true,
-      },
-    orderBy: { name: "asc" },
-  });
-
-  // Ignore a URL-selected gathering if it is no longer active.
   const selectedServiceId = services.some(
     (service) => service.id === params.serviceId
   )
     ? params.serviceId
     : services[0]?.id;
 
-  const selectedDepartmentId = departments.some(
-    (department) => department.id === params.departmentId
-  )
-    ? params.departmentId
-    : departments[0]?.id;
-
-  const departmentStatuses = await Promise.all(
-    departments.map(async (department) => {
-      if (!selectedServiceId) {
-        return {
-          id: department.id,
-          status: "Pending" as const,
-        };
-      }
-
-      const totalWorkers = await prisma.worker.count({
+  // Admins see all active workers.
+  // Leaders see workers belonging to at least one of their assigned
+  // active departments. Prisma returns each worker only once.
+  const workers = selectedServiceId
+    ? await prisma.worker.findMany({
         where: {
           isActive: true,
-          departments: {
-            some: {
-              departmentId: department.id,
-            },
-          },
-        },
-      });
-
-      const markedCount = await prisma.attendance.count({
-        where: {
-          serviceId: selectedServiceId,
-          departmentId: department.id,
-        },
-      });
-
-      const status:
-        | "Pending"
-        | "No workers"
-        | "Partial"
-        | "Marked" =
-        totalWorkers === 0
-          ? "No workers"
-          : markedCount === 0
-            ? "Pending"
-            : markedCount < totalWorkers
-              ? "Partial"
-              : "Marked";
-
-      return {
-        id: department.id,
-        status,
-      };
-    })
-  );
-
-  const selectedDepartment = departments.find(
-    (department) => department.id === selectedDepartmentId
-  );
-
-  const workers = selectedDepartmentId
-    ? await prisma.worker.findMany({
-      where: {
-        isActive: true,
-        departments: {
-          some: {
-            departmentId: selectedDepartmentId,
-          },
-        },
-      },
-      orderBy: { fullName: "asc" },
-    })
-    : [];
-
-  const existingAttendance =
-    selectedServiceId && selectedDepartmentId
-      ? await prisma.attendance.findMany({
-        where: {
-          serviceId: selectedServiceId,
-          departmentId: selectedDepartmentId,
+          ...(isAdmin
+            ? {}
+            : {
+                departments: {
+                  some: {
+                    departmentId: {
+                      in: leaderDepartmentIds,
+                    },
+                    department: {
+                      isActive: true,
+                    },
+                  },
+                },
+              }),
         },
         select: {
-          workerId: true,
-          status: true,
+          id: true,
+          fullName: true,
+          phone: true,
+        },
+        orderBy: {
+          fullName: "asc",
         },
       })
+    : [];
+
+  // Attendance is central: one record per worker per gathering.
+  const existingAttendance =
+    selectedServiceId && workers.length > 0
+      ? await prisma.attendance.findMany({
+          where: {
+            serviceId: selectedServiceId,
+            workerId: {
+              in: workers.map((worker) => worker.id),
+            },
+          },
+          select: {
+            workerId: true,
+            status: true,
+          },
+        })
       : [];
 
   const markedCount = existingAttendance.length;
@@ -169,76 +186,125 @@ export default async function AttendancePage({
         ? "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
         : "border-border bg-muted/50 text-muted-foreground";
 
+  const formatDate = (date: Date) =>
+    date.toLocaleDateString("en-NG", {
+      timeZone: "Africa/Lagos",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Mark Attendance"
         description={
           isAdmin
-            ? "Create gatherings and mark worker attendance by department."
-            : "Mark attendance for the departments you lead."
+            ? "Create gatherings and mark attendance for all active workers in one place."
+            : "Mark attendance for workers belonging to the departments you lead."
         }
         action={
           <div className="flex flex-col gap-3 sm:flex-row sm:gap-2">
             <Link
-            href="/attendance/history"
-            className="rounded-xl border border-border bg-card px-4 py-3 text-sm font-bold text-card-foreground shadow-sm transition hover:bg-muted"
-          >
-            View History
-          </Link>
-          {isAdmin && (
-          <Link
-            href="/attendance/gatherings"
-            className="rounded-xl border border-border bg-card px-4 py-3 text-sm font-bold text-card-foreground shadow-sm transition hover:bg-muted"
-          >
-            Manage Gatherings
-          </Link>
-        )}
+              href="/attendance/history"
+              className="rounded-xl border border-border bg-card px-4 py-3 text-sm font-bold text-card-foreground shadow-sm transition hover:bg-muted"
+            >
+              View History
+            </Link>
+
+            {isAdmin && (
+              <Link
+                href="/attendance/gatherings"
+                className="rounded-xl border border-border bg-card px-4 py-3 text-sm font-bold text-card-foreground shadow-sm transition hover:bg-muted"
+              >
+                Manage Gatherings
+              </Link>
+            )}
           </div>
         }
       />
+      <AttendanceMessage message={params.message} />
 
       {isAdmin && <CreateGatheringForm message={params.message} />}
 
+      <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor="serviceId"
+              className="mb-2 block text-sm font-semibold text-card-foreground"
+            >
+              Select Gathering
+            </label>
 
-      <AttendanceContextSelector
-        services={services.map((service) => ({
-          id: service.id,
-          title: service.title,
-          date: service.date.toDateString(),
-        }))}
-        departments={departments.map((department) => {
-          const departmentStatus = departmentStatuses.find(
-            (item) => item.id === department.id
-          );
+            <form
+              action="/attendance"
+              method="GET"
+              className="flex flex-col gap-3 sm:flex-row"
+            >
+              <select
+                id="serviceId"
+                name="serviceId"
+                defaultValue={selectedServiceId ?? ""}
+                required
+                disabled={services.length === 0}
+                className="min-h-11 min-w-0 flex-1 rounded-xl border border-input bg-background px-4 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+              >
+                {services.length === 0 ? (
+                  <option value="">No active gatherings available</option>
+                ) : (
+                  services.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.title} — {formatDate(service.date)}
+                    </option>
+                  ))
+                )}
+              </select>
 
-          return {
-            id: department.id,
-            name: department.name,
-            status: (departmentStatus?.status || "Pending") as
-              | "Pending"
-              | "No workers"
-              | "Partial"
-              | "Marked",
-          };
-        })}
-        selectedServiceId={selectedServiceId}
-        selectedDepartmentId={selectedDepartmentId || ""}
-        selectedDepartmentName={selectedDepartment?.name}
-        attendanceStatus={attendanceStatus}
-        attendanceStatusClass={attendanceStatusClass}
-        markedCount={markedCount}
-        totalWorkers={totalWorkers}
-      />
+              <button
+                type="submit"
+                disabled={services.length === 0}
+                className="min-h-11 rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Load Gathering
+              </button>
+            </form>
+          </div>
 
-      <AttendanceTable
-        selectedServiceId={selectedServiceId}
-        selectedDepartmentId={selectedDepartmentId}
-        selectedDepartmentName={selectedDepartment?.name}
-        markedBy={session.user.id}
-        workers={workers}
-        existingAttendance={existingAttendance}
-      />
+          <div className="rounded-xl border border-border bg-background px-4 py-3">
+            <p className="text-xs text-muted-foreground">
+              Attendance progress
+            </p>
+            <p className="mt-1 text-sm font-bold text-card-foreground">
+              {markedCount} of {totalWorkers} workers marked
+            </p>
+            <span
+              className={`mt-2 inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${attendanceStatusClass}`}
+            >
+              {attendanceStatus}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {!selectedServiceId ? (
+        <div className="rounded-2xl border border-dashed border-border bg-card p-10 text-center">
+          <h2 className="font-semibold text-card-foreground">
+            No gathering available
+          </h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {isAdmin
+              ? "Create a gathering before marking attendance."
+              : "There are currently no active gatherings available for attendance marking."}
+          </p>
+        </div>
+      ) : (
+        <AttendanceTable
+          selectedServiceId={selectedServiceId}
+          workers={workers}
+          existingAttendance={existingAttendance}
+        />
+      )}
     </div>
   );
 }

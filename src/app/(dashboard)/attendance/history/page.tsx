@@ -1,9 +1,6 @@
 
 import Link from "next/link";
-import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
-import { UserRole, Prisma } from "@prisma/client";
-import { getServerSession } from "next-auth";
+import { Prisma, UserRole } from "@prisma/client";
 import { redirect } from "next/navigation";
 import {
   CalendarDays,
@@ -11,6 +8,12 @@ import {
   ClipboardCheck,
   Search,
 } from "lucide-react";
+
+import { prisma } from "@/lib/prisma";
+import {
+  AuthorizationError,
+  requireSectionAccess,
+} from "@/lib/permissions";
 import { PageHeader } from "@/components/ui/page-header";
 
 type AttendanceHistoryPageProps = {
@@ -21,12 +24,21 @@ export default async function AttendanceHistoryPage({
   searchParams,
 }: AttendanceHistoryPageProps) {
   const params = await searchParams;
-  const session = await getServerSession(authOptions);
 
-  if (!session?.user) redirect("/login");
+  let user;
 
-  const isAdmin = session.user.role === UserRole.ADMIN;
-  const departmentIds = session.user.departmentIds ?? [];
+  try {
+    user = await requireSectionAccess("attendance");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
+
+    throw error;
+  }
+
+  const isAdmin = user.role === UserRole.ADMIN;
+  const departmentIds = user.departmentIds;
   const selectedDate = params.date?.trim() ?? "";
 
   // Validate the date before using it in the database query.
@@ -37,28 +49,35 @@ export default async function AttendanceHistoryPage({
       .toISOString()
       .startsWith(selectedDate);
 
+  const leaderAttendanceFilter: Prisma.AttendanceWhereInput = {
+    worker: {
+      departments: {
+        some: {
+          departmentId: { in: departmentIds },
+          department: { isActive: true },
+        },
+      },
+    },
+  };
+
   const where: Prisma.ServiceWhereInput = {
     ...(isValidDate
       ? {
-        date: {
-          gte: new Date(`${selectedDate}T00:00:00.000Z`),
-          lt: new Date(
-            new Date(`${selectedDate}T00:00:00.000Z`).getTime() +
-            24 * 60 * 60 * 1000
-          ),
-        },
-      }
+          date: {
+            gte: new Date(`${selectedDate}T00:00:00.000Z`),
+            lt: new Date(
+              new Date(`${selectedDate}T00:00:00.000Z`).getTime() +
+                24 * 60 * 60 * 1000
+            ),
+          },
+        }
       : {}),
     ...(!isAdmin
       ? {
-        attendance: {
-          some: {
-            departmentId: {
-              in: departmentIds,
-            },
+          attendance: {
+            some: leaderAttendanceFilter,
           },
-        },
-      }
+        }
       : {}),
   };
 
@@ -66,13 +85,7 @@ export default async function AttendanceHistoryPage({
     where,
     include: {
       attendance: {
-        where: isAdmin
-          ? undefined
-          : {
-            departmentId: {
-              in: departmentIds,
-            },
-          },
+        where: isAdmin ? undefined : leaderAttendanceFilter,
         select: {
           id: true,
         },

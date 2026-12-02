@@ -1,3 +1,4 @@
+
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
 import { UserRole } from "@prisma/client";
@@ -6,6 +7,7 @@ import Link from "next/link";
 import { redirect, notFound } from "next/navigation";
 import { ArrowLeft, UserRound } from "lucide-react";
 import { EditWorkerModal } from "@/components/workers/edit-worker-modal";
+
 export default async function WorkerDetailsPage({
   params,
 }: {
@@ -20,6 +22,7 @@ export default async function WorkerDetailsPage({
   }
 
   const isAdmin = session.user.role === UserRole.ADMIN;
+  const leaderDepartmentIds = session.user.departmentIds || [];
 
   const worker = await prisma.worker.findUnique({
     where: { id },
@@ -32,7 +35,6 @@ export default async function WorkerDetailsPage({
       attendance: {
         include: {
           service: true,
-          department: true,
         },
         orderBy: {
           createdAt: "desc",
@@ -41,29 +43,15 @@ export default async function WorkerDetailsPage({
     },
   });
 
-  const availableDepartments = await prisma.department.findMany({
-    where: isAdmin
-      ? {
-        isActive: true,
-      }
-      : {
-        id: {
-          in: session.user.departmentIds || [],
-        },
-        isActive: true,
-      },
-    orderBy: {
-      name: "asc",
-    },
-  });
-
   if (!worker) {
     notFound();
   }
 
   if (!isAdmin) {
-    const belongsToLeaderDepartment = worker.departments.some((item) =>
-      session.user.departmentIds.includes(item.departmentId)
+    const belongsToLeaderDepartment = worker.departments.some(
+      (item) =>
+        leaderDepartmentIds.includes(item.departmentId) &&
+        item.department.isActive
     );
 
     if (!belongsToLeaderDepartment) {
@@ -71,18 +59,34 @@ export default async function WorkerDetailsPage({
     }
   }
 
+  const availableDepartments = await prisma.department.findMany({
+    where: isAdmin
+      ? {
+          isActive: true,
+        }
+      : {
+          id: {
+            in: leaderDepartmentIds,
+          },
+          isActive: true,
+        },
+    orderBy: {
+      name: "asc",
+    },
+  });
+
   const totalAttendance = worker.attendance.length;
+
   const presentCount = worker.attendance.filter(
     (item) => item.status === "PRESENT"
   ).length;
+
   const lateCount = worker.attendance.filter(
     (item) => item.status === "LATE"
   ).length;
+
   const absentCount = worker.attendance.filter(
     (item) => item.status === "ABSENT"
-  ).length;
-  const excusedCount = worker.attendance.filter(
-    (item) => item.status === "EXCUSED"
   ).length;
 
   const attendanceRate =
@@ -111,9 +115,11 @@ export default async function WorkerDetailsPage({
               <p className="text-sm font-medium text-secondary">
                 Worker Profile
               </p>
+
               <h1 className="mt-1 text-3xl font-bold tracking-tight">
                 {worker.fullName}
               </h1>
+
               <p className="mt-2 text-sm text-primary-foreground/75">
                 {worker.phone || "No phone number"} ·{" "}
                 {worker.gender || "Gender not specified"}
@@ -130,7 +136,11 @@ export default async function WorkerDetailsPage({
               </span>
             </div>
           </div>
-          <EditWorkerModal worker={worker} departments={availableDepartments} />
+
+          <EditWorkerModal
+            worker={worker}
+            departments={availableDepartments}
+          />
         </div>
       </section>
 
@@ -145,21 +155,27 @@ export default async function WorkerDetailsPage({
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-          <p className="text-sm font-medium text-muted-foreground">Present</p>
+          <p className="text-sm font-medium text-muted-foreground">
+            Present
+          </p>
           <h2 className="mt-5 text-4xl font-bold text-card-foreground">
             {presentCount}
           </h2>
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-          <p className="text-sm font-medium text-muted-foreground">Late</p>
+          <p className="text-sm font-medium text-muted-foreground">
+            Late
+          </p>
           <h2 className="mt-5 text-4xl font-bold text-card-foreground">
             {lateCount}
           </h2>
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-          <p className="text-sm font-medium text-muted-foreground">Absent</p>
+          <p className="text-sm font-medium text-muted-foreground">
+            Absent
+          </p>
           <h2 className="mt-5 text-4xl font-bold text-card-foreground">
             {absentCount}
           </h2>
@@ -168,7 +184,9 @@ export default async function WorkerDetailsPage({
 
       <section className="grid gap-6 lg:grid-cols-3">
         <div className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-          <h2 className="text-lg font-bold text-card-foreground">Departments</h2>
+          <h2 className="text-lg font-bold text-card-foreground">
+            Departments
+          </h2>
 
           <div className="mt-5 flex flex-wrap gap-2">
             {worker.departments.map((item) => (
@@ -186,8 +204,10 @@ export default async function WorkerDetailsPage({
           <h2 className="text-lg font-bold text-card-foreground">
             Attendance History
           </h2>
+
           <p className="mt-1 text-sm text-muted-foreground">
-            Showing latest attendance records for this worker.
+            Attendance is recorded once per worker per gathering and shared
+            across all their departments.
           </p>
 
           {worker.attendance.length === 0 ? (
@@ -202,7 +222,6 @@ export default async function WorkerDetailsPage({
                 <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
                   <tr>
                     <th className="px-4 py-3">Gathering</th>
-                    <th className="px-4 py-3">Department</th>
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Status</th>
                   </tr>
@@ -210,13 +229,12 @@ export default async function WorkerDetailsPage({
 
                 <tbody className="divide-y divide-border bg-card">
                   {worker.attendance.map((record) => (
-                    <tr key={record.id} className="transition-colors hover:bg-muted/50">
+                    <tr
+                      key={record.id}
+                      className="transition-colors hover:bg-muted/50"
+                    >
                       <td className="px-4 py-4 font-semibold text-card-foreground">
                         {record.service.title}
-                      </td>
-
-                      <td className="px-4 py-4 text-muted-foreground">
-                        {record.department.name}
                       </td>
 
                       <td className="px-4 py-4 text-muted-foreground">

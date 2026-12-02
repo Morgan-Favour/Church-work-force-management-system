@@ -1,3 +1,4 @@
+
 import Image from "next/image";
 import { AlertTriangle } from "lucide-react";
 import { getServerSession } from "next-auth";
@@ -6,6 +7,7 @@ import { authOptions } from "@/lib/auth";
 import { DashboardNavLink } from "@/components/layout/dashboard-nav-link";
 import { MobileDashboardNav } from "@/components/layout/mobile-dashboard-nav";
 import { prisma } from "@/lib/prisma";
+import { getAppSettings } from "@/lib/app-settings";
 import type { ReactNode } from "react";
 
 export default async function DashboardLayout({
@@ -24,7 +26,19 @@ export default async function DashboardLayout({
       id: session.user.id,
     },
     select: {
+      role: true,
       isActive: true,
+      leaderDepartments: {
+        include: {
+          department: {
+            select: {
+              id: true,
+              name: true,
+              isActive: true,
+            },
+          },
+        },
+      },
     },
   });
 
@@ -32,21 +46,37 @@ export default async function DashboardLayout({
     redirect("/login");
   }
 
-  const isAdmin = session.user.role === "ADMIN";
+  const isAdmin = currentUser.role === "ADMIN";
 
-  const leaderDepartments =
-    !isAdmin && session.user.departmentIds?.length
-      ? await prisma.department.findMany({
-        where: {
-          id: {
-            in: session.user.departmentIds,
-          },
-        },
-        orderBy: {
-          name: "asc",
-        },
-      })
-      : [];
+  // Admins are never restricted by leader settings.
+  const settings = isAdmin ? null : await getAppSettings();
+
+  // Master restriction: render no dashboard shell or application data.
+  if (settings && !settings.leadersAccessEnabled) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background p-4 sm:p-6">
+        <div className="w-full max-w-xl rounded-3xl border border-border bg-card p-6 text-center shadow-sm sm:p-8">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+            <AlertTriangle size={28} />
+          </div>
+
+          <h1 className="mt-5 text-2xl font-bold text-card-foreground">
+            Temporary Access Restriction
+          </h1>
+
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
+            Access to the workforce application is temporarily unavailable
+            for department leaders. Your account is still active.
+            Please contact the administrator for more information.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  const leaderDepartments = isAdmin
+    ? []
+    : currentUser.leaderDepartments.map((item) => item.department);
 
   const inactiveLeaderDepartments = leaderDepartments.filter(
     (department) => !department.isActive
@@ -55,27 +85,61 @@ export default async function DashboardLayout({
   const isLeaderDepartmentInactive =
     !isAdmin && inactiveLeaderDepartments.length > 0;
 
-  const navItems = isAdmin
-    ? [
-      { label: "Dashboard", href: "/dashboard", icon: "dashboard" as const },
-      { label: "Departments", href: "/departments", icon: "departments" as const },
-      { label: "Workers", href: "/workers", icon: "workers" as const },
-      { label: "Leaders", href: "/leaders", icon: "leaders" as const },
-      { label: "Members", href: "/members", icon: "members" as const },
-      { label: "G12", href: "/g12", icon: "g12" as const },
-      { label: "Attendance", href: "/attendance", icon: "attendance" as const },
-      { label: "Approvals", href: "/approvals", icon: "approvals" as const },
-      { label: "Activity", href: "/activity", icon: "activity" as const },
+  const adminNavItems = [
+    { label: "Dashboard", href: "/dashboard", icon: "dashboard" as const },
+    { label: "Departments", href: "/departments", icon: "departments" as const },
+    { label: "Workers", href: "/workers", icon: "workers" as const },
+    { label: "Leaders", href: "/leaders", icon: "leaders" as const },
+    { label: "Members", href: "/members", icon: "members" as const },
+    { label: "G12", href: "/g12", icon: "g12" as const },
+    { label: "Attendance", href: "/attendance", icon: "attendance" as const },
+    { label: "Approvals", href: "/approvals", icon: "approvals" as const },
+    { label: "Activity", href: "/activity", icon: "activity" as const },
+    { label: "Settings", href: "/settings", icon: "settings" as const },
+  ];
 
-    ]
-    : [
-      { label: "Dashboard", href: "/dashboard", icon: "dashboard" as const },
-      { label: "My Departments", href: "/my-department", icon: "departments" as const },
-      { label: "Workers", href: "/workers", icon: "workers" as const },
-      { label: "Approvals", href: "/approvals", icon: "approvals" as const },
-      { label: "Attendance", href: "/attendance", icon: "attendance" as const },
-      { label: "Activity", href: "/activity", icon: "activity" as const },
-    ];
+  const leaderNavItems = [
+    { label: "Dashboard", href: "/dashboard", icon: "dashboard" as const },
+    ...(settings?.departmentsAccessEnabled
+      ? [
+          {
+            label: "My Departments",
+            href: "/my-department",
+            icon: "departments" as const,
+          },
+        ]
+      : []),
+    ...(settings?.workersAccessEnabled
+      ? [
+          {
+            label: "Workers",
+            href: "/workers",
+            icon: "workers" as const,
+          },
+        ]
+      : []),
+    ...(settings?.approvalsAccessEnabled
+      ? [
+          {
+            label: "Approvals",
+            href: "/approvals",
+            icon: "approvals" as const,
+          },
+        ]
+      : []),
+    ...(settings?.attendanceAccessEnabled
+      ? [
+          {
+            label: "Attendance",
+            href: "/attendance",
+            icon: "attendance" as const,
+          },
+        ]
+      : []),
+    { label: "Activity", href: "/activity", icon: "activity" as const },
+  ];
+
+  const navItems = isAdmin ? adminNavItems : leaderNavItems;
 
   const blockedContent = (
     <main className="flex min-h-[calc(100vh-5rem)] items-center justify-center p-4 sm:p-6 lg:p-8">
@@ -132,7 +196,9 @@ export default async function DashboardLayout({
           </div>
 
           <h1 className="mt-4 text-xl font-bold">GIC Egbelu</h1>
-          <p className="text-sm text-primary-foreground/70">Workforce System</p>
+          <p className="text-sm text-primary-foreground/70">
+            Workforce System
+          </p>
         </div>
 
         {!isLeaderDepartmentInactive && (
@@ -183,7 +249,7 @@ export default async function DashboardLayout({
           blockedContent
         ) : (
           <main className="min-w-0 p-4 sm:p-6 lg:p-8">
-            {children}  
+            {children}
           </main>
         )}
       </div>

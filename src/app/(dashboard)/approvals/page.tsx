@@ -1,25 +1,27 @@
+
 import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
-import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
-import { UserRole } from "@prisma/client";
 import { PageHeader } from "@/components/ui/page-header";
 import { PendingApprovalSection } from "@/components/approvals/pending approval-section";
-
- 
+import {
+  requireSectionAccess,
+  AuthorizationError,
+} from "@/lib/permissions";
 
 export default async function ApprovalsPage() {
-  const session = await getServerSession(authOptions);
+  let currentUser;
 
-  if (!session) {
-    redirect("/login");
+  try {
+    currentUser = await requireSectionAccess("approvals");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
+    throw error;
   }
 
-  const isAdmin =
-    session.user.role === UserRole.ADMIN;
-
-  const leaderDepartmentIds =
-    session.user.departmentIds ?? [];
+  const isAdmin = currentUser.role === "ADMIN";
+  const leaderDepartmentIds = currentUser.departmentIds;
 
   const pendingLeaders = isAdmin
     ? await prisma.pendingLeader.findMany({
@@ -39,36 +41,45 @@ export default async function ApprovalsPage() {
       })
     : [];
 
-  const pendingWorkers =
-    await prisma.pendingWorker.findMany({
-      where: {
-        status: "PENDING",
-
-        ...(isAdmin
-          ? {}
-          : {
-              departments: {
-                some: {
-                  departmentId: {
-                    in: leaderDepartmentIds,
+  const pendingWorkers = await prisma.pendingWorker.findMany({
+    where: {
+      status: "PENDING",
+      ...(isAdmin
+        ? {}
+        : {
+            AND: [
+              {
+                departments: {
+                  some: {
+                    departmentId: {
+                      in: leaderDepartmentIds,
+                    },
                   },
                 },
               },
-            }),
-      },
-
-      include: {
-        departments: {
-          include: {
-            department: true,
-          },
+              {
+                departments: {
+                  every: {
+                    departmentId: {
+                      in: leaderDepartmentIds,
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+    },
+    include: {
+      departments: {
+        include: {
+          department: true,
         },
       },
-
-      orderBy: {
-        createdAt: "desc",
-      },
-    });
+    },
+    orderBy: {
+      createdAt: "desc",
+    },
+  });
 
   return (
     <div className="space-y-8">

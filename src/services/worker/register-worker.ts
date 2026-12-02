@@ -1,7 +1,8 @@
+
 import { prisma } from "@/lib/prisma";
 import { validateInvite } from "@/lib/invite";
 import { logActivity } from "@/lib/activity-log";
-import { ApprovalStatus } from "@prisma/client";
+import { ApprovalStatus, InviteType } from "@prisma/client";
 
 type RegisterWorkerInput = {
   token: string;
@@ -9,7 +10,6 @@ type RegisterWorkerInput = {
   phone: string;
   gender?: string;
 };
-
 
 export async function registerWorkerService({
   token,
@@ -25,58 +25,98 @@ export async function registerWorkerService({
 
   const invite = result.invite;
 
-  if (invite.type !== "WORKER") {
+  if (invite.type !== InviteType.WORKER) {
     throw new Error("Invalid invite.");
   }
 
   const normalizedName = fullName.trim();
   const normalizedPhone = phone.trim();
+  const normalizedGender = gender?.trim() || null;
 
   if (!normalizedName || !normalizedPhone) {
     throw new Error("Please provide your full name and phone number.");
+  }
+
+  if (!/^\d{11,15}$/.test(normalizedPhone)) {
+    throw new Error("Phone number must contain 11 to 15 digits.");
   }
 
   if (invite.departments.length === 0) {
     throw new Error("This invite has no departments assigned.");
   }
 
-  const existingWorker = await prisma.worker.findUnique({
-    where: { phone: normalizedPhone },
-  });
+  const departmentIds = [
+    ...new Set(invite.departments.map(({ departmentId }) => departmentId)),
+  ];
 
-  if (existingWorker) {
-    throw new Error("Phone number already exists.");
-  }
+  return prisma.$transaction(async (tx) => {
+    const activeDepartments = await tx.department.findMany({
+      where: {
+        id: { in: departmentIds },
+        isActive: true,
+      },
+      select: { id: true },
+    });
 
-  const existingPending = await prisma.pendingWorker.findFirst({
-    where: {
-      phone: normalizedPhone,
-      status: ApprovalStatus.PENDING,
-    },
-  });
+    if (activeDepartments.length !== departmentIds.length) {
+      throw new Error(
+        "One or more departments on this invitation are no longer active."
+      );
+    }
 
-  if (existingPending) {
-    throw new Error("This phone number already has a pending registration.");
-  }
+    // Reuse an existing pending registration for this phone number.
+    const existingPending = await tx.pendingWorker.findFirst({
+      where: {
+        phone: normalizedPhone,
+        status: ApprovalStatus.PENDING,
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
+    });
 
-  const pendingWorker = await prisma.pendingWorker.create({
-    data: {
-      inviteId: invite.id,
-      fullName: normalizedName,
-      phone: normalizedPhone,
-      gender: gender || null,
-      departments: {
-        create: invite.departments.map(({ departmentId }) => ({
+    if (existingPending) {
+      await tx.pendingWorkerDepartment.createMany({
+        data: departmentIds.map((departmentId) => ({
+          pendingWorkerId: existingPending.id,
           departmentId,
         })),
+        skipDuplicates: true,
+      });
+
+      await logActivity(tx, {
+        action: "WORKER_REGISTRATION_UPDATED",
+        description: `${existingPending.fullName}'s pending registration was updated with additional department requests.`,
+      });
+
+      return tx.pendingWorker.findUniqueOrThrow({
+        where: { id: existingPending.id },
+        include: { departments: true },
+      });
+    }
+
+    const pendingWorker = await tx.pendingWorker.create({
+      data: {
+        inviteId: invite.id,
+        fullName: normalizedName,
+        phone: normalizedPhone,
+        gender: normalizedGender,
+        departments: {
+          create: departmentIds.map((departmentId) => ({
+            departmentId,
+          })),
+        },
       },
-    },
-  });
+      include: {
+        departments: true,
+      },
+    });
 
-  await logActivity(prisma, {
-    action: "WORKER_REGISTRATION",
-    description: `${pendingWorker.fullName} submitted registration.`,
-  });
+    await logActivity(tx, {
+      action: "WORKER_REGISTRATION",
+      description: `${pendingWorker.fullName} submitted a worker registration.`,
+    });
 
-  return pendingWorker;
+    return pendingWorker;
+  });
 }
