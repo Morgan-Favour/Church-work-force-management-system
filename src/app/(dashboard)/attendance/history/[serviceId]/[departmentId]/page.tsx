@@ -1,7 +1,7 @@
 
+
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
 import { AttendanceStatus, UserRole } from "@prisma/client";
 import {
   ArrowLeft,
@@ -13,7 +13,10 @@ import {
 } from "lucide-react";
 
 import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
+import {
+  AuthorizationError,
+  requireSectionAccess,
+} from "@/lib/permissions";
 import { PageHeader } from "@/components/ui/page-header";
 
 type DepartmentAttendancePageProps = {
@@ -44,15 +47,22 @@ export default async function DepartmentAttendancePage({
   const { serviceId, departmentId } = await params;
   const query = await searchParams;
 
-  const session = await getServerSession(authOptions);
+  let user;
 
-  if (!session?.user) redirect("/login");
+  try {
+    user = await requireSectionAccess("attendance");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
 
-  const isAdmin = session.user.role === UserRole.ADMIN;
-  const departmentIds = session.user.departmentIds ?? [];
+    throw error;
+  }
 
-  // Department leaders may only access their assigned departments.
-  if (!isAdmin && !departmentIds.includes(departmentId)) {
+  const isAdmin = user.role === UserRole.ADMIN;
+
+  // Use fresh department assignments from the database.
+  if (!isAdmin && !user.departmentIds.includes(departmentId)) {
     notFound();
   }
 
@@ -65,8 +75,11 @@ export default async function DepartmentAttendancePage({
         date: true,
       },
     }),
-    prisma.department.findUnique({
-      where: { id: departmentId },
+    prisma.department.findFirst({
+      where: {
+        id: departmentId,
+        isActive: true,
+      },
       select: {
         id: true,
         name: true,
@@ -76,10 +89,21 @@ export default async function DepartmentAttendancePage({
 
   if (!service || !department) notFound();
 
+  // Attendance is central. A worker's record appears in this
+  // department view if the worker belongs to this department.
   const records = await prisma.attendance.findMany({
     where: {
       serviceId,
-      departmentId,
+      worker: {
+        departments: {
+          some: {
+            departmentId,
+            department: {
+              isActive: true,
+            },
+          },
+        },
+      },
     },
     include: {
       worker: {
@@ -138,14 +162,10 @@ export default async function DepartmentAttendancePage({
     });
 
   const statusStyles: Record<AttendanceStatus, string> = {
-    [AttendanceStatus.PRESENT]:
-      "bg-primary/10 text-primary",
-    [AttendanceStatus.ABSENT]:
-      "bg-destructive/10 text-destructive",
-    [AttendanceStatus.LATE]:
-      "bg-secondary text-secondary-foreground",
-    [AttendanceStatus.EXCUSED]:
-      "bg-muted text-muted-foreground",
+    [AttendanceStatus.PRESENT]: "bg-primary/10 text-primary",
+    [AttendanceStatus.ABSENT]: "bg-destructive/10 text-destructive",
+    [AttendanceStatus.LATE]: "bg-secondary text-secondary-foreground",
+    [AttendanceStatus.EXCUSED]: "bg-muted text-muted-foreground",
   };
 
   const statusLabel = (status: AttendanceStatus) =>
@@ -164,7 +184,7 @@ export default async function DepartmentAttendancePage({
 
       <PageHeader
         title={`${department.name} Attendance`}
-        description={`Review attendance records for ${department.name} at ${service.title}.`}
+        description={`Review central attendance records for workers belonging to ${department.name} at ${service.title}.`}
       />
 
       <section className="rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-6">

@@ -68,7 +68,6 @@ model Department {
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   activities               ActivityLog[]
-  attendance               Attendance[]
   inviteDepartments        InviteDepartment[]
   leaders                  LeaderDepartment[]
   members                  Member[]
@@ -145,20 +144,18 @@ model Service {
 }
 
 model Attendance {
-  id           String           @id @default(cuid())
-  workerId     String
-  serviceId    String
-  departmentId String
-  status       AttendanceStatus
-  markedBy     String?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
+  id        String           @id @default(cuid())
+  workerId  String
+  serviceId String
+  status    AttendanceStatus
+  markedBy  String?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
 
-  department Department @relation(fields: [departmentId], references: [id])
-  service    Service    @relation(fields: [serviceId], references: [id])
-  worker     Worker     @relation(fields: [workerId], references: [id])
+  service Service @relation(fields: [serviceId], references: [id])
+  worker  Worker  @relation(fields: [workerId], references: [id])
 
-  @@unique([workerId, serviceId, departmentId])
+  @@unique([workerId, serviceId])
 }
 
 model ActivityLog {
@@ -242,6 +239,17 @@ model PendingWorkerDepartment {
   pendingWorker   PendingWorker @relation(fields: [pendingWorkerId], references: [id], onDelete: Cascade)
 
   @@unique([pendingWorkerId, departmentId])
+}
+
+model AppSettings {
+  id                       String   @id @default("global")
+  leadersAccessEnabled     Boolean  @default(true)
+  workersAccessEnabled     Boolean  @default(true)
+  attendanceAccessEnabled  Boolean  @default(true)
+  approvalsAccessEnabled   Boolean  @default(true)
+  departmentsAccessEnabled Boolean  @default(true)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
 }
 
 enum UserRole {

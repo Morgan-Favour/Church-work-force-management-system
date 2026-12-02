@@ -1,30 +1,36 @@
+
 import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
-import { UserRole } from "@prisma/client";
-import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui/page-header";
 import { WorkerList } from "@/components/workers/worker-list";
 import { WorkersPageActions } from "@/components/workers/workers-page-actions";
-
- 
+import {
+  requireSectionAccess,
+  AuthorizationError,
+} from "@/lib/permissions";
 
 export default async function WorkersPage() {
-  const session = await getServerSession(authOptions);
+  let currentUser;
 
-  if (!session) redirect("/login");
+  try {
+    currentUser = await requireSectionAccess("workers");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
+    throw error;
+  }
 
-  const isAdmin = session.user.role === UserRole.ADMIN;
-  const leaderDepartmentIds = session.user.departmentIds || [];
+  const isAdmin = currentUser.role === "ADMIN";
+  const leaderDepartmentIds = currentUser.departmentIds;
 
-  // Departments for the form / actions
   const departments = await prisma.department.findMany({
     where: isAdmin
       ? { isActive: true }
       : {
-          id: { in: leaderDepartmentIds },
-          isActive: true,
-        },
+        id: { in: leaderDepartmentIds },
+        isActive: true,
+      },
     select: {
       id: true,
       name: true,
@@ -35,14 +41,13 @@ export default async function WorkersPage() {
   const workerWhere = isAdmin
     ? {}
     : {
-        departments: {
-          some: {
-            departmentId: { in: leaderDepartmentIds },
-          },
+      departments: {
+        some: {
+          departmentId: { in: leaderDepartmentIds },
         },
-      };
+      },
+    };
 
-  // Fetch ALL workers (WorkerList will handle search + pagination)
   const workers = await prisma.worker.findMany({
     where: workerWhere,
     select: {
@@ -79,12 +84,17 @@ export default async function WorkersPage() {
       />
 
       <section className="space-y-6">
-        <WorkersPageActions departments={departments} />
+        <WorkersPageActions
+          departments={departments}
+          isAdmin={isAdmin}
+        />
 
         <WorkerList
           workers={workers}
           isAdmin={isAdmin}
-          visibleDepartmentIds={isAdmin ? undefined : leaderDepartmentIds}
+          visibleDepartmentIds={
+            isAdmin ? undefined : leaderDepartmentIds
+          }
         />
       </section>
     </div>

@@ -1,3 +1,4 @@
+
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
 import { getServerSession } from "next-auth";
@@ -8,9 +9,6 @@ import { StatCard } from "@/components/ui/stat-card";
 import { SectionCard } from "@/components/ui/section-card";
 import { QuickActionsCard } from "@/components/dashboard/quick-actions-card";
 import { RecentActivityCard } from "@/components/dashboard/recent-activity-card";
-
-
-
 
 export default async function DashboardPage() {
   const session = await getServerSession(authOptions);
@@ -40,7 +38,7 @@ export default async function DashboardPage() {
         select: {
           id: true,
           name: true,
-          _count: { select: { workers: true } }, // only count, don't load workers
+          _count: { select: { workers: true } },
         },
         orderBy: { name: "asc" },
       }),
@@ -48,7 +46,10 @@ export default async function DashboardPage() {
         where: {
           isActive: true,
           departments: {
-            some: { departmentId: { in: leaderDepartmentIds } },
+            some: {
+              departmentId: { in: leaderDepartmentIds },
+              department: { isActive: true },
+            },
           },
         },
       }),
@@ -81,7 +82,9 @@ export default async function DashboardPage() {
           description="Departments currently assigned to you as a leader."
         >
           {departments.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No active department assigned.</p>
+            <p className="text-sm text-muted-foreground">
+              No active department assigned.
+            </p>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
               {departments.map((department) => (
@@ -89,7 +92,9 @@ export default async function DashboardPage() {
                   key={department.id}
                   className="rounded-2xl border border-border bg-muted/50 p-4 transition-colors hover:bg-muted"
                 >
-                  <h3 className="font-bold text-card-foreground">{department.name}</h3>
+                  <h3 className="font-bold text-card-foreground">
+                    {department.name}
+                  </h3>
                   <p className="mt-1 text-sm text-muted-foreground">
                     {department._count.workers} worker(s)
                   </p>
@@ -119,47 +124,75 @@ export default async function DashboardPage() {
     prisma.user.count({ where: { role: "DEPARTMENT_LEADER" } }),
   ]);
 
-  // Best department (only count positive attendance, don't load all rows)
+  // Department attendance analytics.
+  // Attendance is central, so we calculate each department's rate
+  // through the attendance records of its worker memberships.
   const departmentStats = await prisma.department.findMany({
     select: {
       id: true,
       name: true,
-      attendance: {
-        select: { status: true },
+      workers: {
+        select: {
+          worker: {
+            select: {
+              attendance: {
+                select: {
+                  status: true,
+                },
+              },
+            },
+          },
+        },
       },
     },
   });
 
-  const departmentAnalytics = departmentStats.map((dept) => {
-    const total = dept.attendance.length;
-    const positive = dept.attendance.filter(
-      (a) => a.status === "PRESENT" || a.status === "LATE"
+  const departmentAnalytics = departmentStats.map((department) => {
+    const attendanceRecords = department.workers.flatMap(
+      (membership) => membership.worker.attendance
+    );
+
+    const total = attendanceRecords.length;
+
+    const positive = attendanceRecords.filter(
+      (attendance) =>
+        attendance.status === "PRESENT" ||
+        attendance.status === "LATE"
     ).length;
+
     return {
-      id: dept.id,
-      name: dept.name,
+      id: department.id,
+      name: department.name,
       rate: total > 0 ? Math.round((positive / total) * 100) : 0,
     };
   });
 
-  const bestDepartment = departmentAnalytics.sort((a, b) => b.rate - a.rate)[0];
+  const bestDepartment = departmentAnalytics.sort(
+    (a, b) => b.rate - a.rate
+  )[0];
 
-  // Most active worker (same idea)
+  // Most active worker using their central attendance records.
   const workerStats = await prisma.worker.findMany({
     select: {
       id: true,
       fullName: true,
       attendance: {
-        select: { status: true },
+        select: {
+          status: true,
+        },
       },
     },
   });
 
   const workerAnalytics = workerStats.map((worker) => {
     const total = worker.attendance.length;
+
     const positive = worker.attendance.filter(
-      (a) => a.status === "PRESENT" || a.status === "LATE"
+      (attendance) =>
+        attendance.status === "PRESENT" ||
+        attendance.status === "LATE"
     ).length;
+
     return {
       id: worker.id,
       name: worker.fullName,
@@ -167,7 +200,9 @@ export default async function DashboardPage() {
     };
   });
 
-  const topWorker = workerAnalytics.sort((a, b) => b.rate - a.rate)[0];
+  const topWorker = workerAnalytics.sort(
+    (a, b) => b.rate - a.rate
+  )[0];
 
   return (
     <div className="space-y-6">
@@ -177,9 +212,24 @@ export default async function DashboardPage() {
       />
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <StatCard label="Total Workers" value={workerCount} icon={Users} href="/workers" />
-        <StatCard label="Departments" value={departmentCount} icon={Building2} href="/departments" />
-        <StatCard label="Leaders" value={leaderCount} icon={UserRoundCheck} href="/leaders" />
+        <StatCard
+          label="Total Workers"
+          value={workerCount}
+          icon={Users}
+          href="/workers"
+        />
+        <StatCard
+          label="Departments"
+          value={departmentCount}
+          icon={Building2}
+          href="/departments"
+        />
+        <StatCard
+          label="Leaders"
+          value={leaderCount}
+          icon={UserRoundCheck}
+          href="/leaders"
+        />
       </section>
 
       <section className="grid gap-4 lg:grid-cols-2">
@@ -188,14 +238,22 @@ export default async function DashboardPage() {
           value={bestDepartment?.name || "N/A"}
           helper={`Attendance Rate: ${bestDepartment?.rate || 0}%`}
           icon={Building2}
-          href={bestDepartment?.id ? `/departments/${bestDepartment.id}` : "/departments"}
+          href={
+            bestDepartment?.id
+              ? `/departments/${bestDepartment.id}`
+              : "/departments"
+          }
         />
         <StatCard
           label="Most Active Worker"
           value={topWorker?.name || "N/A"}
           helper={`Attendance Rate: ${topWorker?.rate || 0}%`}
           icon={Users}
-          href={topWorker?.id ? `/workers/${topWorker.id}` : "/workers"}
+          href={
+            topWorker?.id
+              ? `/workers/${topWorker.id}`
+              : "/workers"
+          }
         />
       </section>
 

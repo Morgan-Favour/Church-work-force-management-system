@@ -1,7 +1,6 @@
 
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
 import { UserRole } from "@prisma/client";
 import {
   ArrowLeft,
@@ -12,7 +11,10 @@ import {
 } from "lucide-react";
 
 import { prisma } from "@/lib/prisma";
-import { authOptions } from "@/lib/auth";
+import {
+  AuthorizationError,
+  requireSectionAccess,
+} from "@/lib/permissions";
 import { PageHeader } from "@/components/ui/page-header";
 
 type GatheringDetailsPageProps = {
@@ -31,12 +33,20 @@ export default async function GatheringDetailsPage({
 }: GatheringDetailsPageProps) {
   const { serviceId } = await params;
 
-  const session = await getServerSession(authOptions);
+  let user;
 
-  if (!session?.user) redirect("/login");
+  try {
+    user = await requireSectionAccess("attendance");
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      redirect("/dashboard");
+    }
 
-  const isAdmin = session.user.role === UserRole.ADMIN;
-  const departmentIds = session.user.departmentIds ?? [];
+    throw error;
+  }
+
+  const isAdmin = user.role === UserRole.ADMIN;
+  const departmentIds = user.departmentIds;
 
   const service = await prisma.service.findUnique({
     where: { id: serviceId },
@@ -45,14 +55,34 @@ export default async function GatheringDetailsPage({
         where: isAdmin
           ? undefined
           : {
-              departmentId: {
-                in: departmentIds,
+              worker: {
+                departments: {
+                  some: {
+                    departmentId: { in: departmentIds },
+                    department: { isActive: true },
+                  },
+                },
               },
             },
         select: {
           id: true,
-          departmentId: true,
+          workerId: true,
           status: true,
+          worker: {
+            select: {
+              departments: {
+                where: isAdmin
+                  ? { department: { isActive: true } }
+                  : {
+                      departmentId: { in: departmentIds },
+                      department: { isActive: true },
+                    },
+                select: {
+                  departmentId: true,
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -61,13 +91,14 @@ export default async function GatheringDetailsPage({
   if (!service) notFound();
 
   const departments = await prisma.department.findMany({
-    where: isAdmin
-      ? {}
-      : {
-          id: {
-            in: departmentIds,
-          },
-        },
+    where: {
+      isActive: true,
+      ...(isAdmin
+        ? {}
+        : {
+            id: { in: departmentIds },
+          }),
+    },
     select: {
       id: true,
       name: true,
@@ -86,16 +117,23 @@ export default async function GatheringDetailsPage({
   >();
 
   for (const record of service.attendance) {
-    const current = attendanceByDepartment.get(record.departmentId) ?? {
-      total: 0,
-      statuses: {},
-    };
+    for (const membership of record.worker.departments) {
+      const current = attendanceByDepartment.get(
+        membership.departmentId
+      ) ?? {
+        total: 0,
+        statuses: {},
+      };
 
-    current.total += 1;
-    current.statuses[record.status] =
-      (current.statuses[record.status] ?? 0) + 1;
+      current.total += 1;
+      current.statuses[record.status] =
+        (current.statuses[record.status] ?? 0) + 1;
 
-    attendanceByDepartment.set(record.departmentId, current);
+      attendanceByDepartment.set(
+        membership.departmentId,
+        current
+      );
+    }
   }
 
   const formatDate = (date: Date) =>
@@ -107,6 +145,7 @@ export default async function GatheringDetailsPage({
       year: "numeric",
     });
 
+  // Central attendance records count each worker only once overall.
   const totalRecords = service.attendance.length;
 
   const overallCounts = statusLabels.map((status) => ({
@@ -128,7 +167,7 @@ export default async function GatheringDetailsPage({
 
       <PageHeader
         title={service.title}
-        description="Review attendance summaries for each department at this gathering."
+        description="Review central attendance totals and department summaries for this gathering."
       />
 
       <section className="rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-6">
@@ -145,8 +184,8 @@ export default async function GatheringDetailsPage({
               {formatDate(service.date)}
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              {departments.length} department(s) · {totalRecords} attendance
-              record(s)
+              {departments.length} department(s) · {totalRecords} unique
+              worker attendance record(s)
             </p>
           </div>
         </div>
@@ -174,7 +213,8 @@ export default async function GatheringDetailsPage({
             Department Summaries
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Select a department to view its individual attendance records.
+            Select a department to view the central attendance records
+            for workers belonging to it.
           </p>
         </div>
 
@@ -194,7 +234,9 @@ export default async function GatheringDetailsPage({
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             {departments.map((department) => {
-              const summary = attendanceByDepartment.get(department.id) ?? {
+              const summary = attendanceByDepartment.get(
+                department.id
+              ) ?? {
                 total: 0,
                 statuses: {},
               };
